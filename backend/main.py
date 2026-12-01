@@ -50,6 +50,16 @@ _items: list[Item] = [
 _next_id = 3
 
 
+@app.get("/")
+def root() -> dict[str, str]:
+    """Return API info and helpful links."""
+    return {
+        "message": "My First Project API is running",
+        "docs": "/docs",
+        "health": "/api/health",
+    }
+
+
 @app.get("/api/health")
 def health_check() -> dict[str, str]:
     """Return service health status."""
