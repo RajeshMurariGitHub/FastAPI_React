@@ -1,0 +1,11 @@
+# Python
+backend/.venv/
+backend/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+.env
+.env.*
