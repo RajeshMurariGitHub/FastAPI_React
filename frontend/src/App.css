@@ -256,8 +256,31 @@ body {
   gap: 0.65rem;
 }
 
+.edit-form {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1.2fr auto;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.edit-form input {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #d1d5db;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 0.9rem;
+  background: #fff;
+}
+
+.edit-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
 @media (max-width: 640px) {
-  .student-form {
+  .student-form,
+  .edit-form {
     grid-template-columns: 1fr;
   }
 }

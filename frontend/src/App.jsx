@@ -30,6 +30,10 @@ export default function App() {
   const [savingId, setSavingId] = useState(null);
   const [bulkSaving, setBulkSaving] = useState(false);
   const [addingStudent, setAddingStudent] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editName, setEditName] = useState("");
+  const [editRoll, setEditRoll] = useState("");
+  const [editGrade, setEditGrade] = useState("");
   const [error, setError] = useState("");
 
   async function fetchSheet(dateVal = attendanceDate, gradeVal = selectedGrade) {
@@ -163,6 +167,52 @@ export default function App() {
     }
   }
 
+  function startEditing(rec) {
+    setEditingId(rec.student_id);
+    setEditName(rec.name);
+    setEditRoll(rec.roll_number);
+    setEditGrade(rec.grade);
+    setError("");
+  }
+
+  function cancelEditing() {
+    setEditingId(null);
+    setEditName("");
+    setEditRoll("");
+    setEditGrade("");
+  }
+
+  async function handleSaveEdit(e, studentId) {
+    e.preventDefault();
+    const name = editName.trim();
+    const roll = editRoll.trim();
+    const grade = editGrade.trim();
+    if (!name || !roll || !grade) {
+      setError("Name, roll number, and grade are required.");
+      return;
+    }
+
+    setSavingId(studentId);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/students/${studentId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, roll_number: roll, grade }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to update student");
+      }
+      cancelEditing();
+      await fetchSheet(attendanceDate, selectedGrade);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   const attendanceRate =
     summary.total > 0
       ? Math.round(((summary.present + summary.late) / summary.total) * 100)
@@ -260,38 +310,95 @@ export default function App() {
           <div className="roster-list">
             {records.map((rec) => (
               <div key={rec.student_id} className="roster-row">
-                <div className="student-info">
-                  <div className="student-name">{rec.name}</div>
-                  <div className="student-meta">
-                    Roll #{rec.roll_number} · {rec.grade}
-                  </div>
-                </div>
-
-                <div className="status-actions">
-                  {["present", "absent", "late"].map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      disabled={savingId === rec.student_id}
-                      onClick={() => handleMark(rec.student_id, st)}
-                      className={`status-btn status-${st} ${
-                        rec.status === st ? "active" : ""
-                      }`}
-                    >
-                      {st.charAt(0).toUpperCase() + st.slice(1)}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="delete-btn"
-                    onClick={() =>
-                      handleDeleteStudent(rec.student_id, rec.name)
-                    }
-                    aria-label={`Remove ${rec.name}`}
+                {editingId === rec.student_id ? (
+                  <form
+                    className="edit-form"
+                    onSubmit={(e) => handleSaveEdit(e, rec.student_id)}
                   >
-                    Remove
-                  </button>
-                </div>
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="Full name"
+                      maxLength={120}
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={editRoll}
+                      onChange={(e) => setEditRoll(e.target.value)}
+                      placeholder="Roll No."
+                      maxLength={40}
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={editGrade}
+                      onChange={(e) => setEditGrade(e.target.value)}
+                      placeholder="Grade"
+                      maxLength={40}
+                      required
+                    />
+                    <div className="edit-actions">
+                      <button
+                        type="submit"
+                        className="primary-btn"
+                        disabled={savingId === rec.student_id}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="status-btn"
+                        onClick={cancelEditing}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="student-info">
+                      <div className="student-name">{rec.name}</div>
+                      <div className="student-meta">
+                        Roll #{rec.roll_number} · {rec.grade}
+                      </div>
+                    </div>
+
+                    <div className="status-actions">
+                      {["present", "absent", "late"].map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={savingId === rec.student_id}
+                          onClick={() => handleMark(rec.student_id, st)}
+                          className={`status-btn status-${st} ${
+                            rec.status === st ? "active" : ""
+                          }`}
+                        >
+                          {st.charAt(0).toUpperCase() + st.slice(1)}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="status-btn"
+                        onClick={() => startEditing(rec)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="delete-btn"
+                        onClick={() =>
+                          handleDeleteStudent(rec.student_id, rec.name)
+                        }
+                        aria-label={`Remove ${rec.name}`}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ))}
           </div>

@@ -105,6 +105,12 @@ class StudentCreate(BaseModel):
     grade: str = Field(..., min_length=1, max_length=40)
 
 
+class StudentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    roll_number: str | None = Field(default=None, min_length=1, max_length=40)
+    grade: str | None = Field(default=None, min_length=1, max_length=40)
+
+
 class Student(BaseModel):
     id: int
     name: str
@@ -225,6 +231,51 @@ def create_student(payload: StudentCreate) -> Student:
             status_code=409,
             detail=f"Roll number '{payload.roll_number.strip()}' already exists",
         ) from exc
+    return Student(**row)
+
+
+@app.patch("/api/students/{student_id}", response_model=Student)
+def update_student(student_id: int, payload: StudentUpdate) -> Student:
+    """Update an existing student's name, roll number, or grade."""
+    updates = payload.model_dump(exclude_unset=True)
+    set_clauses: list[str] = []
+    values: list[object] = []
+
+    for field in ("name", "roll_number", "grade"):
+        if field in updates and updates[field] is not None:
+            set_clauses.append(f"{field} = %s")
+            values.append(updates[field].strip())
+
+    if not set_clauses:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, name, roll_number, grade, created_at FROM students WHERE id = %s",
+                    (student_id,),
+                )
+                row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Student not found")
+        return Student(**row)
+
+    values.append(student_id)
+    query = (
+        f"UPDATE students SET {', '.join(set_clauses)} "
+        "WHERE id = %s RETURNING id, name, roll_number, grade, created_at"
+    )
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, values)
+                row = cur.fetchone()
+            conn.commit()
+    except psycopg.errors.UniqueViolation as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Roll number already exists",
+        ) from exc
+    if not row:
+        raise HTTPException(status_code=404, detail="Student not found")
     return Student(**row)
 
 
