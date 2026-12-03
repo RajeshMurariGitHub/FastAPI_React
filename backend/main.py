@@ -1,11 +1,14 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 import os
+from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 import psycopg
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
@@ -156,14 +159,16 @@ class AttendanceSheet(BaseModel):
     records: list[AttendanceRow]
 
 
-@app.get("/")
-def root() -> dict[str, str]:
-    """Return API info and helpful links."""
-    return {
-        "message": "School Attendance API is running",
-        "docs": "/docs",
-        "health": "/api/health",
-    }
+def _resolve_frontend_dir() -> Path | None:
+    """Locate built React static assets if available."""
+    base = Path(__file__).resolve().parent
+    for candidate in (base / "static", base.parent / "frontend" / "dist"):
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+FRONTEND_DIR = _resolve_frontend_dir()
 
 
 @app.get("/api/health")
@@ -445,3 +450,28 @@ def mark_bulk_attendance(payload: BulkAttendanceMark) -> dict[str, int]:
             updated_count = cur.rowcount
         conn.commit()
     return {"updated": updated_count}
+
+
+if FRONTEND_DIR is not None:
+    assets_dir = FRONTEND_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_react_app(full_path: str):
+        """Serve the React SPA for root and client-side routes."""
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = FRONTEND_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIR / "index.html")
+else:
+    @app.get("/")
+    def root() -> dict[str, str]:
+        """Return API info when no frontend build is present."""
+        return {
+            "message": "School Attendance API is running",
+            "docs": "/docs",
+            "health": "/api/health",
+        }
