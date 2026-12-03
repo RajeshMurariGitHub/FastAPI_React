@@ -2,96 +2,178 @@ import { useEffect, useState } from "react";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 
+function getTodayISO() {
+  const now = new Date();
+  const offsetMs = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offsetMs).toISOString().slice(0, 10);
+}
+
 export default function App() {
   const [status, setStatus] = useState("checking...");
-  const [posts, setPosts] = useState([]);
-  const [title, setTitle] = useState("");
-  const [author, setAuthor] = useState("");
-  const [content, setContent] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [attendanceDate, setAttendanceDate] = useState(getTodayISO);
+  const [selectedGrade, setSelectedGrade] = useState("");
+  const [grades, setGrades] = useState([]);
+  const [records, setRecords] = useState([]);
+  const [summary, setSummary] = useState({
+    total: 0,
+    present: 0,
+    absent: 0,
+    late: 0,
+    unmarked: 0,
+  });
 
-  async function fetchInitialData() {
+  const [studentName, setStudentName] = useState("");
+  const [rollNumber, setRollNumber] = useState("");
+  const [studentGrade, setStudentGrade] = useState("");
+
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState(null);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [addingStudent, setAddingStudent] = useState(false);
+  const [error, setError] = useState("");
+
+  async function fetchSheet(dateVal = attendanceDate, gradeVal = selectedGrade) {
     setLoading(true);
     setError("");
     try {
-      const [healthRes, postsRes] = await Promise.all([
+      const params = new URLSearchParams({ attendance_date: dateVal });
+      if (gradeVal) params.set("grade", gradeVal);
+
+      const [healthRes, sheetRes, studentsRes] = await Promise.all([
         fetch(`${API_BASE}/api/health`),
-        fetch(`${API_BASE}/api/posts`),
+        fetch(`${API_BASE}/api/attendance?${params.toString()}`),
+        fetch(`${API_BASE}/api/students`),
       ]);
-      if (!healthRes.ok || !postsRes.ok) {
+      if (!healthRes.ok || !sheetRes.ok || !studentsRes.ok) {
         throw new Error("Backend returned an error");
       }
+
       const healthData = await healthRes.json();
-      const postsData = await postsRes.json();
+      const sheetData = await sheetRes.json();
+      const allStudents = await studentsRes.json();
+
       setStatus(healthData.status === "ok" ? "Connected" : "Unknown");
-      setPosts(postsData);
+      setRecords(sheetData.records);
+      setSummary(sheetData.summary);
+
+      const uniqueGrades = Array.from(
+        new Set(allStudents.map((s) => s.grade))
+      ).sort();
+      setGrades(uniqueGrades);
     } catch {
       setStatus("Disconnected");
-      setError("Could not reach FastAPI server. Please try again in a moment.");
+      setError("Could not reach the School Attendance API.");
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    fetchInitialData();
-  }, []);
+    fetchSheet(attendanceDate, selectedGrade);
+  }, [attendanceDate, selectedGrade]);
 
-  async function handleCreatePost(e) {
-    e.preventDefault();
-    const trimmedTitle = title.trim();
-    const trimmedContent = content.trim();
-    if (!trimmedTitle || !trimmedContent) {
-      setError("Title and content are required.");
-      return;
-    }
-
+  async function handleMark(studentId, newStatus) {
+    setSavingId(studentId);
     setError("");
-    setSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE}/api/posts`, {
+      const res = await fetch(`${API_BASE}/api/attendance`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: trimmedTitle,
-          author: author.trim() || "Anonymous",
-          content: trimmedContent,
+          student_id: studentId,
+          attendance_date: attendanceDate,
+          status: newStatus,
         }),
       });
-      if (!res.ok) throw new Error("Failed to publish post");
-      const created = await res.json();
-      setPosts((prev) => [created, ...prev]);
-      setTitle("");
-      setAuthor("");
-      setContent("");
+      if (!res.ok) throw new Error("Failed to save attendance");
+      await fetchSheet(attendanceDate, selectedGrade);
     } catch (err) {
       setError(err.message);
     } finally {
-      setSubmitting(false);
+      setSavingId(null);
     }
   }
 
-  async function handleDeletePost(id) {
+  async function handleMarkAllPresent() {
+    if (records.length === 0) return;
+    setBulkSaving(true);
     setError("");
     try {
-      const res = await fetch(`${API_BASE}/api/posts/${id}`, {
+      const res = await fetch(`${API_BASE}/api/attendance/bulk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          attendance_date: attendanceDate,
+          status: "present",
+          grade: selectedGrade || null,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to mark all present");
+      await fetchSheet(attendanceDate, selectedGrade);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkSaving(false);
+    }
+  }
+
+  async function handleAddStudent(e) {
+    e.preventDefault();
+    const name = studentName.trim();
+    const roll = rollNumber.trim();
+    const grade = studentGrade.trim();
+    if (!name || !roll || !grade) {
+      setError("Name, roll number, and grade are required.");
+      return;
+    }
+
+    setAddingStudent(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/students`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, roll_number: roll, grade }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to add student");
+      }
+      setStudentName("");
+      setRollNumber("");
+      setStudentGrade("");
+      await fetchSheet(attendanceDate, selectedGrade);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAddingStudent(false);
+    }
+  }
+
+  async function handleDeleteStudent(studentId, name) {
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/students/${studentId}`, {
         method: "DELETE",
       });
-      if (!res.ok) throw new Error("Failed to delete post");
-      setPosts((prev) => prev.filter((post) => post.id !== id));
+      if (!res.ok) throw new Error(`Failed to remove ${name}`);
+      await fetchSheet(attendanceDate, selectedGrade);
     } catch (err) {
       setError(err.message);
     }
   }
+
+  const attendanceRate =
+    summary.total > 0
+      ? Math.round(((summary.present + summary.late) / summary.total) * 100)
+      : 0;
 
   return (
     <main className="container">
       <header className="header">
         <div>
-          <h1>My First Project</h1>
-          <p className="subtitle">FastAPI + Neon PostgreSQL + React</p>
+          <h1>School Attendance</h1>
+          <p className="subtitle">Daily Student Attendance Tracker</p>
         </div>
         <span
           className={`badge ${
@@ -102,87 +184,151 @@ export default function App() {
         </span>
       </header>
 
-      <section className="card">
-        <h2 className="section-title">Create a Post</h2>
-        <form className="post-form" onSubmit={handleCreatePost}>
-          <div className="form-row">
-            <label htmlFor="post-title">Title</label>
+      <section className="card controls-card">
+        <div className="controls">
+          <div className="control-group">
+            <label htmlFor="attendance-date">Date</label>
             <input
-              id="post-title"
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Enter post title..."
-              maxLength={150}
-              required
+              id="attendance-date"
+              type="date"
+              value={attendanceDate}
+              onChange={(e) => setAttendanceDate(e.target.value)}
             />
           </div>
 
-          <div className="form-row">
-            <label htmlFor="post-author">Author (optional)</label>
-            <input
-              id="post-author"
-              type="text"
-              value={author}
-              onChange={(e) => setAuthor(e.target.value)}
-              placeholder="Your name (defaults to Anonymous)"
-              maxLength={80}
-            />
+          <div className="control-group">
+            <label htmlFor="grade-filter">Grade / Class</label>
+            <select
+              id="grade-filter"
+              value={selectedGrade}
+              onChange={(e) => setSelectedGrade(e.target.value)}
+            >
+              <option value="">All Grades</option>
+              {grades.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="form-row">
-            <label htmlFor="post-content">Content</label>
-            <textarea
-              id="post-content"
-              rows={4}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Write your post..."
-              maxLength={2000}
-              required
-            />
-          </div>
-
-          <button type="submit" disabled={submitting}>
-            {submitting ? "Publishing..." : "Publish Post"}
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={handleMarkAllPresent}
+            disabled={bulkSaving || records.length === 0}
+          >
+            {bulkSaving ? "Saving..." : "Mark All Present"}
           </button>
-        </form>
+        </div>
+
+        <div className="summary-grid">
+          <div className="stat">
+            <span className="stat-label">Total</span>
+            <strong className="stat-value">{summary.total}</strong>
+          </div>
+          <div className="stat stat-present">
+            <span className="stat-label">Present</span>
+            <strong className="stat-value">{summary.present}</strong>
+          </div>
+          <div className="stat stat-absent">
+            <span className="stat-label">Absent</span>
+            <strong className="stat-value">{summary.absent}</strong>
+          </div>
+          <div className="stat stat-late">
+            <span className="stat-label">Late</span>
+            <strong className="stat-value">{summary.late}</strong>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Attendance</span>
+            <strong className="stat-value">{attendanceRate}%</strong>
+          </div>
+        </div>
 
         {error && <p className="error">{error}</p>}
       </section>
 
-      <section className="card posts-section">
-        <h2 className="section-title">Live Posts</h2>
+      <section className="card section-gap">
+        <h2 className="section-title">Student Roster ({attendanceDate})</h2>
         {loading ? (
-          <p className="muted">Loading posts...</p>
-        ) : posts.length === 0 ? (
-          <p className="muted">No posts yet. Publish the first one above!</p>
+          <p className="muted">Loading attendance sheet...</p>
+        ) : records.length === 0 ? (
+          <p className="muted">
+            No students found. Add a student below to get started.
+          </p>
         ) : (
-          <div className="post-list">
-            {posts.map((post) => (
-              <article key={post.id} className="post-card">
-                <div className="post-header">
-                  <div>
-                    <h3 className="post-title">{post.title}</h3>
-                    <p className="post-meta">
-                      By {post.author} ·{" "}
-                      {new Date(post.created_at).toLocaleString()}
-                    </p>
+          <div className="roster-list">
+            {records.map((rec) => (
+              <div key={rec.student_id} className="roster-row">
+                <div className="student-info">
+                  <div className="student-name">{rec.name}</div>
+                  <div className="student-meta">
+                    Roll #{rec.roll_number} · {rec.grade}
                   </div>
+                </div>
+
+                <div className="status-actions">
+                  {["present", "absent", "late"].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      disabled={savingId === rec.student_id}
+                      onClick={() => handleMark(rec.student_id, st)}
+                      className={`status-btn status-${st} ${
+                        rec.status === st ? "active" : ""
+                      }`}
+                    >
+                      {st.charAt(0).toUpperCase() + st.slice(1)}
+                    </button>
+                  ))}
                   <button
                     type="button"
                     className="delete-btn"
-                    onClick={() => handleDeletePost(post.id)}
-                    aria-label={`Delete ${post.title}`}
+                    onClick={() =>
+                      handleDeleteStudent(rec.student_id, rec.name)
+                    }
+                    aria-label={`Remove ${rec.name}`}
                   >
-                    Delete
+                    Remove
                   </button>
                 </div>
-                <p className="post-content">{post.content}</p>
-              </article>
+              </div>
             ))}
           </div>
         )}
+      </section>
+
+      <section className="card section-gap">
+        <h2 className="section-title">Add Student</h2>
+        <form className="student-form" onSubmit={handleAddStudent}>
+          <input
+            type="text"
+            value={studentName}
+            onChange={(e) => setStudentName(e.target.value)}
+            placeholder="Student full name"
+            maxLength={120}
+            required
+          />
+          <input
+            type="text"
+            value={rollNumber}
+            onChange={(e) => setRollNumber(e.target.value)}
+            placeholder="Roll No. (e.g. 104)"
+            maxLength={40}
+            required
+          />
+          <input
+            type="text"
+            value={studentGrade}
+            onChange={(e) => setStudentGrade(e.target.value)}
+            placeholder="Grade (e.g. Grade 10-A)"
+            maxLength={40}
+            required
+          />
+          <button type="submit" className="primary-btn" disabled={addingStudent}>
+            {addingStudent ? "Adding..." : "Add Student"}
+          </button>
+        </form>
       </section>
     </main>
   );

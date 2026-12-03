@@ -1,15 +1,18 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 import os
+from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 import psycopg
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 load_dotenv()
+
+AttendanceStatus = Literal["present", "absent", "late"]
 
 
 def get_database_url() -> str:
@@ -26,37 +29,42 @@ def get_connection() -> psycopg.Connection:
 
 
 def init_db() -> None:
-    """Ensure the items table exists and seed starter rows when empty."""
+    """Create students and attendance tables if missing and seed sample students."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                CREATE TABLE IF NOT EXISTS items (
+                CREATE TABLE IF NOT EXISTS students (
                     id SERIAL PRIMARY KEY,
-                    title VARCHAR(120) NOT NULL,
-                    completed BOOLEAN NOT NULL DEFAULT FALSE
+                    name VARCHAR(120) NOT NULL,
+                    roll_number VARCHAR(40) NOT NULL UNIQUE,
+                    grade VARCHAR(40) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
                 """
             )
             cur.execute(
                 """
-                CREATE TABLE IF NOT EXISTS posts (
+                CREATE TABLE IF NOT EXISTS attendance (
                     id SERIAL PRIMARY KEY,
-                    title VARCHAR(150) NOT NULL,
-                    author VARCHAR(80) NOT NULL DEFAULT 'Anonymous',
-                    content TEXT NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    attendance_date DATE NOT NULL,
+                    status VARCHAR(20) NOT NULL CHECK (status IN ('present', 'absent', 'late')),
+                    notes VARCHAR(255) NOT NULL DEFAULT '',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (student_id, attendance_date)
                 )
                 """
             )
-            cur.execute("SELECT COUNT(*) AS count FROM items")
+            cur.execute("SELECT COUNT(*) AS count FROM students")
             row = cur.fetchone()
             if row and row["count"] == 0:
                 cur.executemany(
-                    "INSERT INTO items (title, completed) VALUES (%s, %s)",
+                    "INSERT INTO students (name, roll_number, grade) VALUES (%s, %s, %s)",
                     [
-                        ("Explore FastAPI automatic docs at /docs", False),
-                        ("Customize the React frontend", False),
+                        ("Aarav Sharma", "101", "Grade 10-A"),
+                        ("Diya Patel", "102", "Grade 10-A"),
+                        ("Rohan Verma", "103", "Grade 10-B"),
                     ],
                 )
         conn.commit()
@@ -68,7 +76,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="My First Project API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="School Attendance API", version="1.0.0", lifespan=lifespan)
 
 _default_origins = [
     "http://localhost:5173",
@@ -91,41 +99,62 @@ app.add_middleware(
 )
 
 
-class ItemCreate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=120)
-    completed: bool = False
+class StudentCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    roll_number: str = Field(..., min_length=1, max_length=40)
+    grade: str = Field(..., min_length=1, max_length=40)
 
 
-class ItemUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=120)
-    completed: bool | None = None
-
-
-class Item(BaseModel):
+class Student(BaseModel):
     id: int
-    title: str
-    completed: bool
-
-
-class PostCreate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=150)
-    author: str = Field(default="Anonymous", max_length=80)
-    content: str = Field(..., min_length=1, max_length=2000)
-
-
-class Post(BaseModel):
-    id: int
-    title: str
-    author: str
-    content: str
+    name: str
+    roll_number: str
+    grade: str
     created_at: datetime
+
+
+class AttendanceMark(BaseModel):
+    student_id: int
+    attendance_date: date
+    status: AttendanceStatus
+    notes: str = Field(default="", max_length=255)
+
+
+class BulkAttendanceMark(BaseModel):
+    attendance_date: date
+    status: AttendanceStatus
+    grade: str | None = None
+
+
+class AttendanceRow(BaseModel):
+    student_id: int
+    name: str
+    roll_number: str
+    grade: str
+    attendance_date: date
+    status: AttendanceStatus | None = None
+    notes: str = ""
+
+
+class AttendanceSummary(BaseModel):
+    total: int
+    present: int
+    absent: int
+    late: int
+    unmarked: int
+
+
+class AttendanceSheet(BaseModel):
+    attendance_date: date
+    summary: AttendanceSummary
+    records: list[AttendanceRow]
 
 
 @app.get("/")
 def root() -> dict[str, str]:
     """Return API info and helpful links."""
     return {
-        "message": "My First Project API is running",
+        "message": "School Attendance API is running",
         "docs": "/docs",
         "health": "/api/health",
     }
@@ -139,123 +168,229 @@ def health_check() -> dict[str, str]:
             cur.execute("SELECT 1")
     return {
         "status": "ok",
-        "service": "fastapi-backend",
+        "service": "school-attendance-api",
         "database": "connected",
     }
 
 
-@app.get("/api/items", response_model=list[Item])
-def list_items() -> list[Item]:
-    """List all items ordered by ID."""
+@app.get("/api/students", response_model=list[Student])
+def list_students(grade: str | None = Query(default=None)) -> list[Student]:
+    """List students, optionally filtered by grade."""
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, title, completed FROM items ORDER BY id ASC")
+            if grade and grade.strip():
+                cur.execute(
+                    """
+                    SELECT id, name, roll_number, grade, created_at
+                    FROM students
+                    WHERE grade = %s
+                    ORDER BY roll_number ASC, name ASC
+                    """,
+                    (grade.strip(),),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, name, roll_number, grade, created_at
+                    FROM students
+                    ORDER BY grade ASC, roll_number ASC, name ASC
+                    """
+                )
             rows = cur.fetchall()
-    return [Item(**row) for row in rows]
+    return [Student(**row) for row in rows]
 
 
-@app.post("/api/items", response_model=Item, status_code=201)
-def create_item(payload: ItemCreate) -> Item:
-    """Create a new item in PostgreSQL."""
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO items (title, completed) VALUES (%s, %s) RETURNING id, title, completed",
-                (payload.title.strip(), payload.completed),
-            )
-            row = cur.fetchone()
-        conn.commit()
-    return Item(**row)
-
-
-@app.patch("/api/items/{item_id}", response_model=Item)
-def update_item(item_id: int, payload: ItemUpdate) -> Item:
-    """Update an existing item in PostgreSQL."""
-    updates = payload.model_dump(exclude_unset=True)
-    if not updates:
+@app.post("/api/students", response_model=Student, status_code=201)
+def create_student(payload: StudentCreate) -> Student:
+    """Register a new student."""
+    try:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, title, completed FROM items WHERE id = %s",
-                    (item_id,),
+                    """
+                    INSERT INTO students (name, roll_number, grade)
+                    VALUES (%s, %s, %s)
+                    RETURNING id, name, roll_number, grade, created_at
+                    """,
+                    (
+                        payload.name.strip(),
+                        payload.roll_number.strip(),
+                        payload.grade.strip(),
+                    ),
                 )
                 row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Item not found")
-        return Item(**row)
-
-    set_clauses: list[str] = []
-    values: list[object] = []
-    if "title" in updates and updates["title"] is not None:
-        set_clauses.append("title = %s")
-        values.append(updates["title"].strip())
-    if "completed" in updates and updates["completed"] is not None:
-        set_clauses.append("completed = %s")
-        values.append(updates["completed"])
-
-    values.append(item_id)
-    query = f"UPDATE items SET {', '.join(set_clauses)} WHERE id = %s RETURNING id, title, completed"
-
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(query, values)
-            row = cur.fetchone()
-        conn.commit()
-    if not row:
-        raise HTTPException(status_code=404, detail="Item not found")
-    return Item(**row)
+            conn.commit()
+    except psycopg.errors.UniqueViolation as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Roll number '{payload.roll_number.strip()}' already exists",
+        ) from exc
+    return Student(**row)
 
 
-@app.delete("/api/items/{item_id}", status_code=204)
-def delete_item(item_id: int) -> None:
-    """Delete an item by ID from PostgreSQL."""
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM items WHERE id = %s RETURNING id", (item_id,))
-            deleted = cur.fetchone()
-        conn.commit()
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Item not found")
-
-
-@app.get("/api/posts", response_model=list[Post])
-def list_posts() -> list[Post]:
-    """List all posts newest first."""
+@app.delete("/api/students/{student_id}", status_code=204)
+def delete_student(student_id: int) -> None:
+    """Remove a student and their attendance records."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, title, author, content, created_at FROM posts ORDER BY created_at DESC, id DESC"
+                "DELETE FROM students WHERE id = %s RETURNING id", (student_id,)
             )
-            rows = cur.fetchall()
-    return [Post(**row) for row in rows]
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Student not found")
 
 
-@app.post("/api/posts", response_model=Post, status_code=201)
-def create_post(payload: PostCreate) -> Post:
-    """Create a new post in PostgreSQL."""
-    author = payload.author.strip() or "Anonymous"
+@app.get("/api/attendance", response_model=AttendanceSheet)
+def get_attendance_sheet(
+    attendance_date: date = Query(default_factory=date.today),
+    grade: str | None = Query(default=None),
+) -> AttendanceSheet:
+    """Get attendance sheet and summary counts for a date (and optional grade)."""
+    grade_filter = grade.strip() if grade and grade.strip() else None
     with get_connection() as conn:
         with conn.cursor() as cur:
+            if grade_filter:
+                cur.execute(
+                    """
+                    SELECT
+                        s.id AS student_id,
+                        s.name,
+                        s.roll_number,
+                        s.grade,
+                        a.status,
+                        COALESCE(a.notes, '') AS notes
+                    FROM students s
+                    LEFT JOIN attendance a
+                        ON a.student_id = s.id AND a.attendance_date = %s
+                    WHERE s.grade = %s
+                    ORDER BY s.roll_number ASC, s.name ASC
+                    """,
+                    (attendance_date, grade_filter),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT
+                        s.id AS student_id,
+                        s.name,
+                        s.roll_number,
+                        s.grade,
+                        a.status,
+                        COALESCE(a.notes, '') AS notes
+                    FROM students s
+                    LEFT JOIN attendance a
+                        ON a.student_id = s.id AND a.attendance_date = %s
+                    ORDER BY s.grade ASC, s.roll_number ASC, s.name ASC
+                    """,
+                    (attendance_date,),
+                )
+            rows = cur.fetchall()
+
+    records = [
+        AttendanceRow(
+            student_id=r["student_id"],
+            name=r["name"],
+            roll_number=r["roll_number"],
+            grade=r["grade"],
+            attendance_date=attendance_date,
+            status=r["status"],
+            notes=r["notes"],
+        )
+        for r in rows
+    ]
+
+    present = sum(1 for r in records if r.status == "present")
+    absent = sum(1 for r in records if r.status == "absent")
+    late = sum(1 for r in records if r.status == "late")
+    unmarked = sum(1 for r in records if r.status is None)
+
+    return AttendanceSheet(
+        attendance_date=attendance_date,
+        summary=AttendanceSummary(
+            total=len(records),
+            present=present,
+            absent=absent,
+            late=late,
+            unmarked=unmarked,
+        ),
+        records=records,
+    )
+
+
+@app.post("/api/attendance", response_model=AttendanceRow)
+def mark_attendance(payload: AttendanceMark) -> AttendanceRow:
+    """Create or update a student's attendance for a given date."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, name, roll_number, grade FROM students WHERE id = %s",
+                (payload.student_id,),
+            )
+            student = cur.fetchone()
+            if not student:
+                raise HTTPException(status_code=404, detail="Student not found")
+
             cur.execute(
                 """
-                INSERT INTO posts (title, author, content)
-                VALUES (%s, %s, %s)
-                RETURNING id, title, author, content, created_at
+                INSERT INTO attendance (student_id, attendance_date, status, notes, updated_at)
+                VALUES (%s, %s, %s, %s, NOW())
+                ON CONFLICT (student_id, attendance_date)
+                DO UPDATE SET
+                    status = EXCLUDED.status,
+                    notes = EXCLUDED.notes,
+                    updated_at = NOW()
                 """,
-                (payload.title.strip(), author, payload.content.strip()),
+                (
+                    payload.student_id,
+                    payload.attendance_date,
+                    payload.status,
+                    payload.notes.strip(),
+                ),
             )
-            row = cur.fetchone()
         conn.commit()
-    return Post(**row)
+
+    return AttendanceRow(
+        student_id=student["id"],
+        name=student["name"],
+        roll_number=student["roll_number"],
+        grade=student["grade"],
+        attendance_date=payload.attendance_date,
+        status=payload.status,
+        notes=payload.notes.strip(),
+    )
 
 
-@app.delete("/api/posts/{post_id}", status_code=204)
-def delete_post(post_id: int) -> None:
-    """Delete a post by ID from PostgreSQL."""
+@app.post("/api/attendance/bulk")
+def mark_bulk_attendance(payload: BulkAttendanceMark) -> dict[str, int]:
+    """Mark all students (or all in a grade) with a single status for a date."""
+    grade_filter = payload.grade.strip() if payload.grade and payload.grade.strip() else None
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM posts WHERE id = %s RETURNING id", (post_id,))
-            deleted = cur.fetchone()
+            if grade_filter:
+                cur.execute(
+                    """
+                    INSERT INTO attendance (student_id, attendance_date, status, notes, updated_at)
+                    SELECT id, %s, %s, '', NOW()
+                    FROM students
+                    WHERE grade = %s
+                    ON CONFLICT (student_id, attendance_date)
+                    DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()
+                    """,
+                    (payload.attendance_date, payload.status, grade_filter),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO attendance (student_id, attendance_date, status, notes, updated_at)
+                    SELECT id, %s, %s, '', NOW()
+                    FROM students
+                    ON CONFLICT (student_id, attendance_date)
+                    DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()
+                    """,
+                    (payload.attendance_date, payload.status),
+                )
+            updated_count = cur.rowcount
         conn.commit()
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Post not found")
+    return {"updated": updated_count}
