@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime
 import os
 
 from dotenv import load_dotenv
@@ -34,6 +35,17 @@ def init_db() -> None:
                     id SERIAL PRIMARY KEY,
                     title VARCHAR(120) NOT NULL,
                     completed BOOLEAN NOT NULL DEFAULT FALSE
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS posts (
+                    id SERIAL PRIMARY KEY,
+                    title VARCHAR(150) NOT NULL,
+                    author VARCHAR(80) NOT NULL DEFAULT 'Anonymous',
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
                 """
             )
@@ -93,6 +105,20 @@ class Item(BaseModel):
     id: int
     title: str
     completed: bool
+
+
+class PostCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=150)
+    author: str = Field(default="Anonymous", max_length=80)
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
+class Post(BaseModel):
+    id: int
+    title: str
+    author: str
+    content: str
+    created_at: datetime
 
 
 @app.get("/")
@@ -190,3 +216,46 @@ def delete_item(item_id: int) -> None:
         conn.commit()
     if not deleted:
         raise HTTPException(status_code=404, detail="Item not found")
+
+
+@app.get("/api/posts", response_model=list[Post])
+def list_posts() -> list[Post]:
+    """List all posts newest first."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, title, author, content, created_at FROM posts ORDER BY created_at DESC, id DESC"
+            )
+            rows = cur.fetchall()
+    return [Post(**row) for row in rows]
+
+
+@app.post("/api/posts", response_model=Post, status_code=201)
+def create_post(payload: PostCreate) -> Post:
+    """Create a new post in PostgreSQL."""
+    author = payload.author.strip() or "Anonymous"
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO posts (title, author, content)
+                VALUES (%s, %s, %s)
+                RETURNING id, title, author, content, created_at
+                """,
+                (payload.title.strip(), author, payload.content.strip()),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return Post(**row)
+
+
+@app.delete("/api/posts/{post_id}", status_code=204)
+def delete_post(post_id: int) -> None:
+    """Delete a post by ID from PostgreSQL."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM posts WHERE id = %s RETURNING id", (post_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Post not found")
