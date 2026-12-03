@@ -18,10 +18,16 @@ idna==3.20
     # via anyio
 opentelemetry-api==1.45.2
     # via fastapi
+psycopg==3.3.9
+    # via backend
+psycopg-binary==3.3.9 ; implementation_name != 'pypy'
+    # via psycopg
 pydantic==2.14.4
     # via fastapi
 pydantic-core==2.50.5
     # via pydantic
+python-dotenv==1.2.4
+    # via backend
 starlette==1.10.0
     # via fastapi
 typing-extensions==4.16.0
@@ -29,6 +35,7 @@ typing-extensions==4.16.0
     #   anyio
     #   fastapi
     #   opentelemetry-api
+    #   psycopg
     #   pydantic
     #   pydantic-core
     #   starlette
@@ -37,5 +44,7 @@ typing-inspection==0.4.5
     # via
     #   fastapi
     #   pydantic
+tzdata==2026.6 ; sys_platform == 'win32'
+    # via psycopg
 uvicorn==0.55.0
     # via backend
